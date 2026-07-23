@@ -24,25 +24,7 @@ It also demonstrates:
 
 ---
 
-## Table of Contents
 
-- [Overview](#overview)
-- [Key Features](#key-features)
-- [Architecture](#architecture)
-- [How the Configuration Works](#how-the-configuration-works)
-- [Technology Stack](#technology-stack)
-- [Project Structure](#project-structure)
-- [Prerequisites](#prerequisites)
-- [Database Configuration](#database-configuration)
-- [Running the Application](#running-the-application)
-- [API Endpoints](#api-endpoints)
-- [Testing Transactions](#testing-transactions)
-- [Rollback Behavior](#rollback-behavior)
-- [Important Transaction Limitations](#important-transaction-limitations)
-- [Troubleshooting](#troubleshooting)
-- [References](#references)
-
----
 
 
 ## Overview
