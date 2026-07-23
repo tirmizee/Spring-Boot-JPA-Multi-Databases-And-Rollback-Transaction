@@ -1,23 +1,287 @@
 # Spring-Boot-JPA-Multi-Databases-And-Rollback-Transaction
-Spring Data JPA multi-databases and rollback transaction using Hikari connection pool.
+A Proof of Concept demonstrating how to configure **multiple relational databases** in a single Spring Boot application using Spring Data JPA, dedicated HikariCP connection pools, and separate transaction managers.
+
+The project connects to:
+
+- MySQL
+- MariaDB
+- PostgreSQL
+- Oracle Database
 
 ![Untitled Diagram](https://user-images.githubusercontent.com/15135199/75026009-c139ac80-54ce-11ea-866c-0548d677312f.jpg)
 
-### Technologies stack
+It also demonstrates:
 
-- Spring Boot 2.3.0
+- Transactions scoped to a single database
+- Coordinated rollback across multiple local transaction managers using `ChainedTransactionManager`
+- Explicit mapping between repositories, entities, `EntityManagerFactory` instances, and transaction managers
 
-- Spring Data JPA
+> [!IMPORTANT]
+> This repository is an educational, legacy Proof of Concept based on Java 8 and Spring Boot `2.3.0.BUILD-SNAPSHOT`.
+> `ChainedTransactionManager` is **not an XA or two-phase commit transaction manager** and has been deprecated since Spring Data 2.5.
+> Do not treat this example as a guarantee of atomic distributed transactions in production.
 
-- Hikari connection pool
 
-- Oracle, Mariadb, Mysql and Postgresql databases
+---
 
-- Java 8
+## Table of Contents
 
-### Project structure
+- [Overview](#overview)
+- [Key Features](#key-features)
+- [Architecture](#architecture)
+- [How the Configuration Works](#how-the-configuration-works)
+- [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
+- [Prerequisites](#prerequisites)
+- [Database Configuration](#database-configuration)
+- [Running the Application](#running-the-application)
+- [API Endpoints](#api-endpoints)
+- [Testing Transactions](#testing-transactions)
+- [Rollback Behavior](#rollback-behavior)
+- [Important Transaction Limitations](#important-transaction-limitations)
+- [Troubleshooting](#troubleshooting)
+- [References](#references)
 
-![app](https://user-images.githubusercontent.com/15135199/75090765-cb27e200-5598-11ea-8217-e15115f16b7b.PNG)
+---
+
+
+## Overview
+
+Spring Boot normally auto-configures one primary `DataSource`, one JPA `EntityManagerFactory`, and one transaction manager.
+
+When an application connects to multiple databases, each database should have its own infrastructure:
+
+1. `DataSource`
+2. HikariCP connection pool
+3. JPA properties
+4. `EntityManagerFactory`
+5. Repository package
+6. `PlatformTransactionManager`
+
+This project creates that infrastructure separately for MySQL, MariaDB, PostgreSQL, and Oracle.
+
+For operations that affect only one database, the service selects the matching transaction manager:
+
+```java
+@Transactional(BeanIds.TRANSACTION_MANAGER_MYSQL)
+```
+
+For the demonstration that writes to all four databases, the service selects a chained transaction manager:
+
+```java
+@Transactional(BeanIds.TRANSACTION_MANAGER_CHAINED)
+```
+
+---
+
+## Key Features
+
+- Four independently configured relational databases
+- One HikariCP connection pool per database
+- One `EntityManagerFactory` per database
+- One `JpaTransactionManager` per database
+- Repository scanning isolated by package
+- Dedicated database property files
+- REST endpoints for testing each transaction manager
+- A multi-database rollback demonstration
+- Automatic schema updates through Hibernate configuration
+- Transaction and connection-pool debug logging
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client[HTTP Client] --> API[TestTransactionApi]
+
+    API --> MySQLService[MySQL Transaction Service]
+    API --> MariaService[MariaDB Transaction Service]
+    API --> PostgreSQLService[PostgreSQL Transaction Service]
+    API --> OracleService[Oracle Transaction Service]
+    API --> ChainedService[Chained Transaction Service]
+
+    MySQLService --> MySQLTM[MySQL JpaTransactionManager]
+    MariaService --> MariaTM[MariaDB JpaTransactionManager]
+    PostgreSQLService --> PostgreSQLTM[PostgreSQL JpaTransactionManager]
+    OracleService --> OracleTM[Oracle JpaTransactionManager]
+
+    ChainedService --> ChainedTM[ChainedTransactionManager]
+    ChainedTM --> MySQLTM
+    ChainedTM --> MariaTM
+    ChainedTM --> PostgreSQLTM
+    ChainedTM --> OracleTM
+
+    MySQLTM --> MySQLEMF[MySQL EntityManagerFactory]
+    MariaTM --> MariaEMF[MariaDB EntityManagerFactory]
+    PostgreSQLTM --> PostgreSQLEMF[PostgreSQL EntityManagerFactory]
+    OracleTM --> OracleEMF[Oracle EntityManagerFactory]
+
+    MySQLEMF --> MySQL[(MySQL)]
+    MariaEMF --> MariaDB[(MariaDB)]
+    PostgreSQLEMF --> PostgreSQL[(PostgreSQL)]
+    OracleEMF --> Oracle[(Oracle)]
+```
+## How the Configuration Works
+
+### 1. Spring Boot database auto-configuration is disabled
+
+The application manually defines every database-related bean, so the default JDBC and JPA auto-configuration is excluded in `application.properties`.
+
+```properties
+spring.autoconfigure.exclude[0]=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+spring.autoconfigure.exclude[1]=org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+```
+
+### 2. Each database has a dedicated property file
+
+| Database | Configuration file |
+|---|---|
+| MySQL | `db_mysql.properties` |
+| MariaDB | `db_maria.properties` |
+| PostgreSQL | `db_postgresql.properties` |
+| Oracle | `db_oracle.properties` |
+
+Each repository configuration loads its property file with `@PropertySource`.
+
+
+``java
+@PropertySource("classpath:db_mysql.properties")
+```
+
+### 3. Repository packages are isolated
+
+Each configuration class limits JPA repository scanning to the package belonging to that database.
+
+```java
+@EnableJpaRepositories(
+    basePackages = "com.tirmizee.jpa.mysql.repositories",
+    entityManagerFactoryRef = BeanIds.ENTITY_MANAGER_FACTORY_MYSQL,
+    transactionManagerRef = BeanIds.TRANSACTION_MANAGER_MYSQL
+)
+```
+
+This prevents a repository from accidentally using another database's `EntityManagerFactory` or transaction manager.
+
+### 4. Each database owns its JPA infrastructure
+
+The configuration for each database creates:
+
+```text
+HikariDataSource
+        ↓
+LocalContainerEntityManagerFactoryBean
+        ↓
+JpaTransactionManager
+```
+
+### 5. Services select the required transaction manager
+
+A single-database service explicitly references its database transaction manager:
+
+```java
+@Transactional(BeanIds.TRANSACTION_MANAGER_MYSQL)
+public Mockup save(MysqlDTO dto) {
+    // ...
+}
+```
+
+The multi-database service references the chained transaction manager:
+
+```java
+@Transactional(BeanIds.TRANSACTION_MANAGER_CHAINED)
+public void save(String name) {
+    // Writes to Oracle, MariaDB, MySQL, and PostgreSQL.
+}
+```
+
+---
+
+## Technology Stack
+
+| Technology | Version or Usage |
+|---|---|
+| Java | 8 |
+| Spring Boot | `2.3.0.BUILD-SNAPSHOT` |
+| Spring Data JPA | Repository and persistence abstraction |
+| Hibernate | JPA provider |
+| HikariCP | Connection pooling |
+| Maven | Build and dependency management |
+| MySQL Connector/J | MySQL JDBC driver |
+| MariaDB Java Client | MariaDB JDBC driver |
+| PostgreSQL JDBC Driver | PostgreSQL connectivity |
+| Oracle JDBC Driver | Oracle connectivity |
+| Lombok | DTO and model boilerplate reduction |
+
+---
+
+## Project Structure
+
+```text
+.
+├── pom.xml
+├── mvnw
+├── mvnw.cmd
+└── src
+    ├── main
+    │   ├── java/com/tirmizee
+    │   │   ├── SpringBootJpaMultiDatabaseAndTransactionApplication.java
+    │   │   ├── backend
+    │   │   │   ├── api
+    │   │   │   │   ├── data
+    │   │   │   │   └── TestTransactionApi.java
+    │   │   │   └── services
+    │   │   │       ├── TransactionMysqlServiceImpl.java
+    │   │   │       ├── TransactionMariadbServiceImpl.java
+    │   │   │       ├── TransactionPostgresServiceImpl.java
+    │   │   │       ├── TransactionOracleServiceImpl.java
+    │   │   │       └── TransactionChainedServiceImpl.java
+    │   │   ├── core
+    │   │   │   ├── config
+    │   │   │   │   ├── BeanIds.java
+    │   │   │   │   ├── RepositoryMysqlConfig.java
+    │   │   │   │   ├── RepositoryMariaDBConfig.java
+    │   │   │   │   ├── RepositoryPostgresConfig.java
+    │   │   │   │   ├── RepositoryOracleConfig.java
+    │   │   │   │   └── TransactionManagerConfig.java
+    │   │   │   └── exception
+    │   │   └── jpa
+    │   │       ├── mysql
+    │   │       │   ├── entities
+    │   │       │   └── repositories
+    │   │       ├── maria
+    │   │       │   ├── entities
+    │   │       │   └── repositories
+    │   │       ├── postgres
+    │   │       │   ├── entities
+    │   │       │   └── repositories
+    │   │       └── oracle
+    │   │           ├── entities
+    │   │           └── repositories
+    │   └── resources
+    │       ├── application.properties
+    │       ├── db_mysql.properties
+    │       ├── db_maria.properties
+    │       ├── db_postgresql.properties
+    │       └── db_oracle.properties
+    └── test
+```
+
+---
+
+## Database Configuration
+
+Update the files under `src/main/resources` to match your local environment.
+
+### Configuration summary
+
+| Database | Property prefix | Repository package | Entity package |
+|---|---|---|---|
+| MySQL | `spring.datasource.mysql.hikari` | `com.tirmizee.jpa.mysql.repositories` | `com.tirmizee.jpa.mysql.entities` |
+| MariaDB | `spring.datasource.maria.hikari` | `com.tirmizee.jpa.maria.repositories` | `com.tirmizee.jpa.maria.entities` |
+| PostgreSQL | `spring.datasource.postgres.hikari` | `com.tirmizee.jpa.postgres.repositories` | `com.tirmizee.jpa.postgres.entities` |
+| Oracle | `spring.datasource.oracle.hikari` | `com.tirmizee.jpa.oracle.repositories` | `com.tirmizee.jpa.oracle.entities` |
+
 
 ### Config application.properties
 
@@ -33,9 +297,7 @@ Spring Data JPA multi-databases and rollback transaction using Hikari connection
         logging.level.com.zaxxer.hikari=TRACE
 
 
-### Config database
-
-in src/main/resources
+src/main/resources
 
 - db_oracle.properties
 
@@ -159,6 +421,21 @@ in src/main/resources
 - Multi-Transaction service 
 
 ![handle transaction](https://user-images.githubusercontent.com/15135199/75102775-73828880-5623-11ea-9919-4465a523d24f.PNG)
+
+### Build and run the JAR
+
+macOS or Linux:
+
+```bash
+./mvnw clean package
+java -jar target/Spring-Boot-JPA-Multi-Database-And-Transaction-0.0.1-SNAPSHOT.jar
+```
+
+The application starts on:
+
+```text
+http://localhost:8000
+```
 
 
 ### Test transactions
