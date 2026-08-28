@@ -71,7 +71,7 @@
 		<dependency>
 		    <groupId>org.mariadb.jdbc</groupId>
 		    <artifactId>mariadb-java-client</artifactId>
-		    <version>2.5.3</version><!--$NO-MVN-MAN-VER$-->
+		    <version>2.7.14</version><!--$NO-MVN-MAN-VER$-->
 		</dependency>
         <dependency>
 			<groupId>com.oracle</groupId>
